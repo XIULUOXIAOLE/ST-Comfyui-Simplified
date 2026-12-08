@@ -83,7 +83,11 @@ function migrateOldData() {
     const MOSS_REGEX = '/<(?:moss_prompt|moss_page)>([\\s\\S]*?)<\\/(?:moss_prompt|moss_page)>/g';
     if (s.promptInjection && s.promptInjection.regex === LEGACY_REGEX) {
         s.promptInjection.regex = MOSS_REGEX;
-        console.log("[Comfy] 已把默认正则自动升级为 MOSS 标签格式");
+        if (s.insertType === 'inline') {
+            s.insertType = 'replace';
+        }
+        saveSettingsDebounced();
+        console.log("[Comfy] 已把默认正则与插入方式自动升级为 MOSS Replace 模式");
     }
 }
 
@@ -284,12 +288,14 @@ async function handlePromptInjection(eventData) {
     // 禁用注入，由世界书控制
 }
 
-async function handleIncomingMessage() {
+async function handleIncomingMessage(msgId) {
     const s = extension_settings[extensionName];
     if (!s || s.insertType === 'disabled') return;
 
     const context = getContext();
-    const lastMsgId = context.chat.length - 1;
+    const lastMsgId = (typeof msgId === 'number' && msgId >= 0 && msgId < context.chat.length)
+        ? msgId
+        : context.chat.length - 1;
     const message = context.chat[lastMsgId];
 
     if (!message || message.is_user) return;
@@ -337,6 +343,9 @@ async function handleIncomingMessage() {
                                 .replace(/>/g, "&gt;");
                             const htmlTag = `<br><img class="st-comfy-inline-img" src="${imgUrl}" title="${safeTitle}" style="max-width:80%; border-radius:5px; cursor:pointer;" onclick="window.open(this.src)"><br>`;
                             message.mes = message.mes.replace(item.full, htmlTag);
+                            if (Array.isArray(message.swipes) && typeof message.swipe_id === 'number') {
+                                message.swipes[message.swipe_id] = message.mes;
+                            }
                             updateMessageBlock(lastMsgId, message);
                         }
                     } else {
