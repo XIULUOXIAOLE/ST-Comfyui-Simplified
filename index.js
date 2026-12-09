@@ -14,7 +14,7 @@ const defaultSettings = {
     comfyUrl: "http://127.0.0.1:8188", // 新增：默认地址
     promptInjection: {
         enabled: false, 
-        regex: '/<(?:moss_prompt|moss_page)>([\\s\\S]*?)<\\/(?:moss_prompt|moss_page)>/g',
+        regex: '/<(moss_prompt|moss_page)>((?:(?!<\\/?(?:moss_prompt|moss_page|think_nya|report_nya|think|thinking|reasoning|game|moss_cast)\\b)[\\s\\S])*?)<\\/\\1>/g',
         prompt: "",
         position: 'deep_system',
         depth: 0
@@ -80,7 +80,7 @@ function migrateOldData() {
 
     // 旧版默认正则（<pic prompt="...">）自动升级到 MOSS 标签格式，避免老用户沿用旧值
     const LEGACY_REGEX = '/<pic[^>]*\\sprompt="([^"]*)"[^>]*?>/g';
-    const MOSS_REGEX = '/<(?:moss_prompt|moss_page)>([\\s\\S]*?)<\\/(?:moss_prompt|moss_page)>/g';
+    const MOSS_REGEX = '/<(moss_prompt|moss_page)>((?:(?!<\\/?(?:moss_prompt|moss_page|think_nya|report_nya|think|thinking|reasoning|game|moss_cast)\\b)[\\s\\S])*?)<\\/\\1>/g';
     if (s.promptInjection && s.promptInjection.regex === LEGACY_REGEX) {
         s.promptInjection.regex = MOSS_REGEX;
         if (s.insertType === 'inline') {
@@ -301,12 +301,23 @@ async function handleIncomingMessage(msgId) {
     if (!message || message.is_user) return;
 
     try {
+        // 先用占位符把思维链区块（<think_nya>/<think>/<thinking>…）隔离出来，
+        // 避免模型在思考过程里写了未闭合的 <moss_prompt> 把后面的 </think_nya> 和正文一起吞掉。
+        // 只在正文区匹配与替换，结束后再把思维链原样还原。
+        const thinkBlockRe = /<(?:think_nya|report_nya|think|thinking|reasoning)\b[^>]*>[\s\S]*?<\/(?:think_nya|report_nya|think|thinking|reasoning)\s*>/gi;
+        const thinkBlocks = [];
+        let workText = message.mes.replace(thinkBlockRe, (block) => {
+            const token = `\u0000COMFY_THINK_${thinkBlocks.length}\u0000`;
+            thinkBlocks.push(block);
+            return token;
+        });
+
         const imgRegex = regexFromString(s.promptInjection.regex); 
         let rawMatches = [];
         if (imgRegex.global) {
-            rawMatches = [...message.mes.matchAll(imgRegex)].map(m => ({ full: m[0], prompt: m[1] }));
+            rawMatches = [...workText.matchAll(imgRegex)].map(m => ({ full: m[0], prompt: m[1] }));
         } else {
-            const m = message.mes.match(imgRegex);
+            const m = workText.match(imgRegex);
             if (m) rawMatches.push({ full: m[0], prompt: m[1] });
         }
 
@@ -335,23 +346,30 @@ async function handleIncomingMessage(msgId) {
                             appendMediaToMessage(message, msgEl); 
                         } 
                         else if (s.insertType === 'replace') {
-                            // prompt 里可能含中文双引号或 JSON 引号，直接塞进 title="" 会截断属性，必须先转义
+                            // prompt 里可能含中文双引号或 JSON 引号，直接塞进 title="" 会截断属性，必须先转义；
+                            // 还要把换行/回车转成实体，否则 CommonMark 遇到空行会截断跨行 HTML 标签导致 <img> 不显示。
                             const safeTitle = String(prompt)
                                 .replace(/&/g, "&amp;")
                                 .replace(/"/g, "&quot;")
                                 .replace(/</g, "&lt;")
-                                .replace(/>/g, "&gt;");
+                                .replace(/>/g, "&gt;")
+                                .replace(/\r?\n/g, "&#10;");
                             const htmlTag = `<br><img class="st-comfy-inline-img" src="${imgUrl}" title="${safeTitle}" style="max-width:80%; border-radius:5px; cursor:pointer;" onclick="window.open(this.src)"><br>`;
-                            message.mes = message.mes.replace(item.full, htmlTag);
-                            if (Array.isArray(message.swipes) && typeof message.swipe_id === 'number') {
-                                message.swipes[message.swipe_id] = message.mes;
-                            }
-                            updateMessageBlock(lastMsgId, message);
+                            workText = workText.replace(item.full, htmlTag);
                         }
                     } else {
                         toastr.error("生成失败");
                     }
                 }
+                // 还原被隔离的思维链区块
+                thinkBlocks.forEach((block, i) => {
+                    workText = workText.replace(`\u0000COMFY_THINK_${i}\u0000`, block);
+                });
+                message.mes = workText;
+                if (Array.isArray(message.swipes) && typeof message.swipe_id === 'number') {
+                    message.swipes[message.swipe_id] = message.mes;
+                }
+                updateMessageBlock(lastMsgId, message);
                 context.saveChat();
             }, 100);
         }
