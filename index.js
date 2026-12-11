@@ -14,7 +14,7 @@ const defaultSettings = {
     comfyUrl: "http://127.0.0.1:8188", // 新增：默认地址
     promptInjection: {
         enabled: false, 
-        regex: '/<(moss_prompt|moss_page)>((?:(?!<\\/?(?:moss_prompt|moss_page|think_nya|report_nya|think|thinking|reasoning|game|moss_cast)\\b)[\\s\\S])*?)<\\/\\1>/g',
+        regex: '/<(moss_prompt|moss_page)>((?:(?!<\\/?(?:moss_prompt|moss_page|think_nya|report_nya|story_driver|combat_driver|lore_search|acg_think|think|thinking|reasoning|game|story_scene|moss_cast)\\b)[\\s\\S])*?)<\\/\\1>/g',
         prompt: "",
         position: 'deep_system',
         depth: 0
@@ -78,10 +78,12 @@ function migrateOldData() {
         }
     }
 
-    // 旧版默认正则（<pic prompt="...">）自动升级到 MOSS 标签格式，避免老用户沿用旧值
+    // 旧版默认正则（<pic prompt="..."> 或旧版 MOSS 正则）自动升级到最新防吞标签版
     const LEGACY_REGEX = '/<pic[^>]*\\sprompt="([^"]*)"[^>]*?>/g';
-    const MOSS_REGEX = '/<(moss_prompt|moss_page)>((?:(?!<\\/?(?:moss_prompt|moss_page|think_nya|report_nya|think|thinking|reasoning|game|moss_cast)\\b)[\\s\\S])*?)<\\/\\1>/g';
-    if (s.promptInjection && s.promptInjection.regex === LEGACY_REGEX) {
+    const PREV_MOSS_REGEX = '/<(?:moss_prompt|moss_page)>([\\s\\S]*?)<\\/(?:moss_prompt|moss_page)>/g';
+    const PREV_MOSS_REGEX2 = '/<(moss_prompt|moss_page)>((?:(?!<\\/?(?:moss_prompt|moss_page|think_nya|report_nya|think|thinking|reasoning|game|moss_cast)\\b)[\\s\\S])*?)<\\/\\1>/g';
+    const MOSS_REGEX = '/<(moss_prompt|moss_page)>((?:(?!<\\/?(?:moss_prompt|moss_page|think_nya|report_nya|story_driver|combat_driver|lore_search|acg_think|think|thinking|reasoning|game|story_scene|moss_cast)\\b)[\\s\\S])*?)<\\/\\1>/g';
+    if (s.promptInjection && (s.promptInjection.regex === LEGACY_REGEX || s.promptInjection.regex === PREV_MOSS_REGEX || s.promptInjection.regex === PREV_MOSS_REGEX2)) {
         s.promptInjection.regex = MOSS_REGEX;
         if (s.insertType === 'inline') {
             s.insertType = 'replace';
@@ -301,10 +303,10 @@ async function handleIncomingMessage(msgId) {
     if (!message || message.is_user) return;
 
     try {
-        // 先用占位符把思维链区块（<think_nya>/<think>/<thinking>…）隔离出来，
-        // 避免模型在思考过程里写了未闭合的 <moss_prompt> 把后面的 </think_nya> 和正文一起吞掉。
+        // 先用占位符把思维链区块（<think_nya>/<story_driver>/<think>/<thinking>…）隔离出来，
+        // 避免模型在思考过程里写了未闭合的 <moss_prompt> 把后面的 </think_nya> / </story_driver> 和正文一起吞掉。
         // 只在正文区匹配与替换，结束后再把思维链原样还原。
-        const thinkBlockRe = /<(?:think_nya|report_nya|think|thinking|reasoning)\b[^>]*>[\s\S]*?<\/(?:think_nya|report_nya|think|thinking|reasoning)\s*>/gi;
+        const thinkBlockRe = /<(?:think_nya|report_nya|story_driver|combat_driver|lore_search|acg_think|think|thinking|reasoning)\b[^>]*>[\s\S]*?<\/(?:think_nya|report_nya|story_driver|combat_driver|lore_search|acg_think|think|thinking|reasoning)\s*>/gi;
         const thinkBlocks = [];
         let workText = message.mes.replace(thinkBlockRe, (block) => {
             const token = `\u0000COMFY_THINK_${thinkBlocks.length}\u0000`;
@@ -315,10 +317,10 @@ async function handleIncomingMessage(msgId) {
         const imgRegex = regexFromString(s.promptInjection.regex); 
         let rawMatches = [];
         if (imgRegex.global) {
-            rawMatches = [...workText.matchAll(imgRegex)].map(m => ({ full: m[0], prompt: m[1] }));
+            rawMatches = [...workText.matchAll(imgRegex)].map(m => ({ full: m[0], prompt: m[2] ?? m[1] }));
         } else {
             const m = workText.match(imgRegex);
-            if (m) rawMatches.push({ full: m[0], prompt: m[1] });
+            if (m) rawMatches.push({ full: m[0], prompt: m[2] ?? m[1] });
         }
 
         if (rawMatches.length > 0) {
