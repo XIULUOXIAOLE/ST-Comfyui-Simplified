@@ -1,0 +1,151 @@
+/* LoRA 切换器：设置面板 chips + 聊天页悬浮快速栏 */
+
+.comfy-lora-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    align-items: center;
+}
+
+.comfy-lora-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    max-width: 100%;
+    padding: 2px 8px;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.06);
+    color: #e8e8e8;
+    font-size: 11px;
+    line-height: 1.5;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.comfy-lora-chip:hover {
+    background: rgba(255, 255, 255, 0.16);
+    border-color: rgba(255, 255, 255, 0.35);
+    color: #fff;
+}
+
+.comfy-lora-chip.active {
+    background: #2e6bd6;
+    border-color: #6aa6ff;
+    color: #fff;
+    box-shadow: 0 0 0 1px rgba(106, 166, 255, 0.45) inset;
+}
+
+.comfy-lora-chip-name {
+    max-width: 150px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.comfy-lora-chip-count {
+    font-size: 10px;
+    opacity: 0.75;
+}
+
+.comfy-lora-empty {
+    font-size: 0.75em;
+    opacity: 0.65;
+}
+
+/* 设置面板里的当前 LoRA 列表 */
+.comfy-lora-row {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    margin: 2px 0;
+    font-size: 0.75em;
+}
+
+.comfy-lora-row .comfy-lora-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    opacity: 0.92;
+}
+
+.comfy-lora-row.off .comfy-lora-name {
+    opacity: 0.4;
+    text-decoration: line-through;
+}
+
+.comfy-lora-row input[type="number"] {
+    width: 48px;
+    flex-shrink: 0;
+    padding: 1px 2px;
+    font-size: 0.95em;
+    background: rgba(0, 0, 0, 0.3);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    border-radius: 3px;
+    color: inherit;
+    box-sizing: border-box;
+}
+
+/* 聊天页悬浮快速切换栏 */
+.comfy-lora-quickbar {
+    position: fixed;
+    top: 58px;
+    right: 10px;
+    z-index: 30000;
+    max-width: min(260px, calc(100vw - 20px));
+    padding: 3px;
+    background: rgba(22, 22, 28, 0.94);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 10px;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+    color: #e8e8e8;
+    font-size: 12px;
+    backdrop-filter: blur(6px);
+}
+
+.comfy-lora-quickbar.comfy-lora-collapsed {
+    right: 10px;
+}
+
+.comfy-lora-quickbar.comfy-lora-collapsed .comfy-lora-qb-body {
+    display: none;
+}
+
+.comfy-lora-qb-head {
+    display: flex;
+    align-items: center;
+}
+
+.comfy-lora-qb-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 8px;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.comfy-lora-qb-toggle:hover {
+    color: #fff;
+}
+
+.comfy-lora-qb-body {
+    padding: 4px 6px 6px;
+    border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.comfy-lora-qb-current {
+    margin-top: 4px;
+    max-width: 240px;
+    font-size: 10px;
+    opacity: 0.65;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}

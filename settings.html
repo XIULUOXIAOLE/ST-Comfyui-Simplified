@@ -63,6 +63,42 @@
             </select>
         </div>
         <input id="prompt_injection_regex" class="text_pole" style="font-size:0.8em; width:100%; margin-top:5px; box-sizing: border-box;" placeholder="Regex...">
+        <div style="margin-top:6px; border-top:1px dashed rgba(255,255,255,0.12); padding-top:5px;">
+            <label style="font-size:0.78em; opacity:0.85;">生成方式</label>
+            <select id="comfy_generation_mode" class="text_pole" style="font-size:0.78em; width:100%; margin-top:3px; box-sizing:border-box;">
+                <option value="manual">手动按钮（回复只放「生成插图」按钮，点按钮才发请求）</option>
+                <option value="auto">自动生成（收到回复立即请求出图）</option>
+            </select>
+            <label style="display:flex; align-items:center; gap:4px; font-size:0.78em; margin-top:5px; cursor:pointer;">
+                <input type="checkbox" id="comfy_randomize_seed"> 每次生成随机种子（重新抽卡 / 重抽换图）
+            </label>
+        </div>
+    </div>
+
+    <!-- 3. LoRA 切换器 -->
+    <div style="background: rgba(0,0,0,0.2); padding: 8px; border-radius: 5px; margin-bottom: 8px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:5px;">
+            <label style="font-weight:bold; font-size:0.9em;">3. 🎨 LoRA 切换器</label>
+            <input type="text" id="comfy_lora_node_id" class="text_pole" placeholder="节点ID 自动" style="width:78px; font-size:0.7em; padding:2px 4px; box-sizing:border-box;" title="LoRA 节点 ID（留空自动探测；本工作流为 109）">
+        </div>
+        <div id="comfy_lora_node_status" style="font-size:0.75em; color:#aaa; margin-top:4px; word-break:break-word;"></div>
+        <div id="comfy_lora_group_chips" class="comfy-lora-chips" style="margin-top:6px;"></div>
+        <div style="display:flex; gap:4px; margin-top:6px;">
+            <input type="text" id="comfy_lora_new_group" class="text_pole" placeholder="新组名（日常 / 色色 / 画风A）" style="flex:1; min-width:0; font-size:0.78em; padding:3px 5px;">
+            <button id="comfy_lora_btn_save_group" class="menu_button" style="flex-shrink:0; font-size:0.75em; padding:3px 7px;">保存当前为组</button>
+        </div>
+        <div style="display:flex; gap:4px; margin-top:4px;">
+            <button id="comfy_lora_btn_update_group" class="menu_button" style="flex:1; font-size:0.72em; padding:3px 2px;" title="用当前工作流里的 LoRA 状态覆盖选中的组">更新选中组</button>
+            <button id="comfy_lora_btn_delete_group" class="menu_button" style="flex:1; font-size:0.72em; padding:3px 2px;">删除选中组</button>
+            <button id="comfy_lora_btn_refresh" class="menu_button" style="flex:1; font-size:0.72em; padding:3px 2px;">刷新</button>
+        </div>
+        <label style="display:flex; align-items:center; gap:4px; font-size:0.75em; margin-top:6px; cursor:pointer;">
+            <input type="checkbox" id="comfy_lora_show_quickbar"> 在聊天页显示悬浮快速切换栏
+        </label>
+        <div style="margin-top:6px; border-top:1px dashed rgba(255,255,255,0.12); padding-top:5px;">
+            <div style="font-size:0.72em; opacity:0.7; margin-bottom:3px;">当前工作流 LoRA（勾选启停 / 改强度即时生效）</div>
+            <div id="comfy_lora_current_list"></div>
+        </div>
     </div>
 
     <!-- 底部测试区域 -->

@@ -4,6 +4,8 @@
 import { extension_settings, getContext } from "../../../extensions.js";
 import { eventSource, event_types, saveSettingsDebounced, updateMessageBlock, appendMediaToMessage } from "../../../../script.js";
 import { regexFromString } from '../../../utils.js';
+import { readLoraState, applyLoraGroup, normalizeLoraEntries, sameLoraEntries } from './lora-switcher.js';
+import { escapeHtmlAttr, makeJobId, replacePendingMarker, replaceImageTag, stripComfyUiMarkup, randomizeWorkflowSeeds } from './gen-control.js';
 
 const extensionName = "ST-Comfyui-Simplified";
 const extensionFolderPath = `scripts/extensions/third-party/${extensionName}`;
@@ -21,10 +23,23 @@ const defaultSettings = {
     },
     // 存储结构： { "WorkflowName": { data: JSON, nodeId: "6", outputNodeId: "9" } }
     savedWorkflows: {}, 
-    activeWorkflowName: "" 
+    activeWorkflowName: "",
+    // LoRA 切换器：groups = { "组名": [{ name, strength, clipStrength, active, ... }] }
+    loraSwitcher: {
+        nodeId: "",
+        activeGroup: "",
+        groups: {},
+        showQuickBar: true,
+        quickBarOpen: true
+    },
+    // 手动生成按钮：manual = 收到回复只放「生成插图」按钮，由用户点按钮才发请求；auto = 收到回复立即请求出图
+    generationMode: "manual",
+    // 每次生成/重抽都用新的随机种子（不勾则始终用工作流里存的固定种子）
+    randomizeSeed: true
 };
 
 let loadedWorkflowData = null; // 当前加载的完整数据对象 (包含 json 和 id)
+let lastComfyError = ""; // 最近一次 ComfyUI 请求失败原因（给按钮 toast / 手动测试 alert 用）
 
 $(function () {
     (async function () {
@@ -35,12 +50,21 @@ $(function () {
                 extension_settings[extensionName][key] = defaultSettings[key];
             }
         }
+        // LoRA 切换器是嵌套对象，旧设置里可能缺字段，单独做一次深合并
+        const s = extension_settings[extensionName];
+        s.loraSwitcher = $.extend(true, {}, defaultSettings.loraSwitcher, s.loraSwitcher || {});
+        if (!s.loraSwitcher.groups || typeof s.loraSwitcher.groups !== "object") s.loraSwitcher.groups = {};
         
         // 尝试迁移旧数据 (防止旧版纯JSON数据导致报错)
         migrateOldData();
 
         // 初始化加载
         loadActiveWorkflowFromSettings();
+        // LoRA 切换器：首次使用时把当前工作流的 LoRA 抓成「默认」组，并挂上悬浮快速栏
+        ensureLoraDefaultGroup();
+        ensurePluginCss();
+        ensureLoraQuickBar();
+        renderLoraUI();
 
         // 强制UI加载
         setInterval(() => {
@@ -51,6 +75,10 @@ $(function () {
 
         eventSource.on(event_types.CHAT_COMPLETION_PROMPT_READY, handlePromptInjection);
         eventSource.on(event_types.MESSAGE_RECEIVED, handleIncomingMessage);
+
+        // 消息内的「生成插图」占位按钮 / 图片旁「重抽」按钮（消息会被反复重渲染，所以用委托）
+        $(document).on("click", ".comfy-gen-btn", handlePendingGenerateClick);
+        $(document).on("click", ".comfy-reroll-btn", handleRerollClick);
     })();
 });
 
@@ -118,10 +146,13 @@ async function injectUI(container) {
 
     container.prepend(drawerHtml);
     bindUIEvents();
+    ensurePluginCss();
+    ensureLoraQuickBar();
     
     // 初始化 UI 状态
     updateGlobalSettingsUI();
     renderWorkflowList();
+    renderLoraUI();
     // 如果有加载的工作流，立刻更新 ID 输入框的显示
     if (loadedWorkflowData) {
         updateIdInputs(loadedWorkflowData.nodeId, loadedWorkflowData.outputNodeId);
@@ -200,6 +231,8 @@ function bindUIEvents() {
                 
                 loadActiveWorkflowFromSettings();
                 renderWorkflowList();
+                ensureLoraDefaultGroup();
+                renderLoraUI();
                 // 上传后，UI 也要更新为这个工作流的 ID
                 updateIdInputs(extension_settings[extensionName].savedWorkflows[name].nodeId, extension_settings[extensionName].savedWorkflows[name].outputNodeId);
                 
@@ -226,6 +259,8 @@ function bindUIEvents() {
             if (loadedWorkflowData) {
                 updateIdInputs(loadedWorkflowData.nodeId, loadedWorkflowData.outputNodeId);
             }
+            ensureLoraDefaultGroup();
+            renderLoraUI();
         }
     });
 
@@ -241,6 +276,7 @@ function bindUIEvents() {
             loadActiveWorkflowFromSettings();
             renderWorkflowList();
             updateIdInputs("6", ""); // 重置为默认
+            renderLoraUI();
             toastr.info("工作流已删除");
         }
     });
@@ -276,6 +312,103 @@ function bindUIEvents() {
     $("#comfy_btn_reset").on("click", (e) => { e.stopPropagation(); $("#comfy_global_status").text("状态已重置"); });
     $("#comfy_btn_generate").on("click", async (e) => { e.stopPropagation(); const p = $("#comfy_test_prompt").val(); if(p) await runComfyGeneration(p, "manual"); });
     $("#comfy_ui_drawer .inline-drawer-content").on("click", (e) => e.stopPropagation());
+
+    // ---- LoRA 切换器 ----
+    $("#comfy_lora_node_id").on("change", function() {
+        getLoraSwitcher().nodeId = String($(this).val() || "").trim();
+        saveSettingsDebounced();
+        renderLoraUI();
+    });
+
+    $("#comfy_lora_show_quickbar").on("change", function() {
+        getLoraSwitcher().showQuickBar = $(this).is(":checked");
+        saveSettingsDebounced();
+        renderLoraUI();
+    });
+
+    // ---- 生成控制（手动按钮 / 自动；随机种子）----
+    $("#comfy_generation_mode").on("change", function() {
+        extension_settings[extensionName].generationMode = $(this).val() === "auto" ? "auto" : "manual";
+        saveSettingsDebounced();
+    });
+
+    $("#comfy_randomize_seed").on("change", function() {
+        extension_settings[extensionName].randomizeSeed = $(this).is(":checked");
+        saveSettingsDebounced();
+    });
+
+    // 注意：.inline-drawer-content 自身绑了 stopPropagation，所以委托要挂在它身上（同一元素上两个处理器都会执行）
+    $("#comfy_ui_drawer .inline-drawer-content").on("click", ".comfy-lora-chip", function(e) {
+        e.stopPropagation();
+        applyLoraGroupToWorkflow($(this).attr("data-group"));
+    });
+
+    $("#comfy_lora_btn_save_group").on("click", function() {
+        const gs = getLoraSwitcher();
+        const name = String($("#comfy_lora_new_group").val() || "").trim();
+        if (!name) { toastr.warning("先给 LoRA 组起个名字"); return; }
+        const state = getCurrentLoraState();
+        if (!state.ok) { toastr.warning(state.error || "当前工作流没有可保存的 LoRA"); return; }
+        if (gs.groups[name] && !confirm(`LoRA 组「${name}」已存在，覆盖吗？`)) return;
+        gs.groups[name] = cloneLoraEntries(state.entries);
+        gs.activeGroup = name;
+        $("#comfy_lora_new_group").val("");
+        saveSettingsDebounced();
+        renderLoraUI();
+        toastr.success(`已保存 LoRA 组「${name}」（${state.entries.filter(e => e.active).length} 个生效）`);
+    });
+
+    $("#comfy_lora_btn_update_group").on("click", function() {
+        const gs = getLoraSwitcher();
+        const name = gs.activeGroup;
+        if (!name || !gs.groups[name]) { toastr.warning("先点选一个 LoRA 组"); return; }
+        const state = getCurrentLoraState();
+        if (!state.ok) { toastr.warning(state.error || "当前工作流没有可保存的 LoRA"); return; }
+        gs.groups[name] = cloneLoraEntries(state.entries);
+        saveSettingsDebounced();
+        renderLoraUI();
+        toastr.success(`已用当前工作流的 LoRA 更新组「${name}」`);
+    });
+
+    $("#comfy_lora_btn_delete_group").on("click", function() {
+        const gs = getLoraSwitcher();
+        const name = gs.activeGroup;
+        if (!name || !gs.groups[name]) { toastr.warning("先点选一个 LoRA 组"); return; }
+        if (!confirm(`确定删除 LoRA 组「${name}」吗？`)) return;
+        delete gs.groups[name];
+        gs.activeGroup = "";
+        saveSettingsDebounced();
+        renderLoraUI();
+        toastr.info(`LoRA 组「${name}」已删除`);
+    });
+
+    $("#comfy_lora_btn_refresh").on("click", function() {
+        renderLoraUI();
+    });
+
+    $("#comfy_lora_current_list").on("change", ".comfy-lora-row input", function() {
+        const $row = $(this).closest(".comfy-lora-row");
+        const index = Number($row.attr("data-index"));
+        const state = getCurrentLoraState();
+        if (!state.ok || !state.entries[index]) return;
+
+        const entries = cloneLoraEntries(state.entries);
+        const entry = entries[index];
+        entry.active = $row.find(".comfy-lora-active").is(":checked");
+        const modelVal = Number($row.find(".comfy-lora-strength").val());
+        const clipVal = Number($row.find(".comfy-lora-clip").val());
+        entry.strength = Number.isFinite(modelVal) ? modelVal : state.entries[index].strength;
+        entry.clipStrength = Number.isFinite(clipVal) ? clipVal : state.entries[index].clipStrength;
+
+        // 和 LoraManager 控件一致：未展开时 CLIP 强度跟随模型强度
+        const cls = String($(this).attr("class") || "");
+        if (cls.includes("comfy-lora-strength") && !entry.expanded) {
+            entry.clipStrength = entry.strength;
+        } else if (cls.includes("comfy-lora-clip")) {
+            entry.expanded = entry.clipStrength !== entry.strength;
+        }
+        writeLoraEntriesToWorkflow(entries);
+    });
 }
 
 function updateGlobalSettingsUI() {
@@ -284,10 +417,354 @@ function updateGlobalSettingsUI() {
     $("#comfy_api_url").val(s.comfyUrl || "http://127.0.0.1:8188"); // 更新地址输入框
     $("#image_generation_insert_type").val(s.insertType || "inline");
     $("#prompt_injection_regex").val(s.promptInjection.regex);
+    $("#comfy_lora_node_id").val(s.loraSwitcher.nodeId || "");
+    $("#comfy_lora_show_quickbar").prop("checked", s.loraSwitcher.showQuickBar !== false);
+    $("#comfy_generation_mode").val(s.generationMode === "auto" ? "auto" : "manual");
+    $("#comfy_randomize_seed").prop("checked", s.randomizeSeed !== false);
+}
+
+// ===================== LoRA 切换器 =====================
+
+const LORA_KIND_LABELS = {
+    "loramanager": "LoraManager 加载器",
+    "loramanager-text": "LoraManager 文本加载器",
+    "loraloader": "LoraLoader",
+    "loraloader-model": "LoraLoaderModelOnly"
+};
+
+function getLoraSwitcher() {
+    const s = extension_settings[extensionName];
+    if (!s.loraSwitcher) s.loraSwitcher = $.extend(true, {}, defaultSettings.loraSwitcher);
+    if (!s.loraSwitcher.groups) s.loraSwitcher.groups = {};
+    return s.loraSwitcher;
+}
+
+function cloneLoraEntries(entries) {
+    return normalizeLoraEntries(entries).map(e => ({ ...e }));
+}
+
+function getCurrentLoraState() {
+    const wf = loadedWorkflowData && loadedWorkflowData.data;
+    if (!wf) return { ok: false, error: "尚未加载工作流", nodeId: "", kind: "", entries: [] };
+    return readLoraState(wf, getLoraSwitcher().nodeId || "");
+}
+
+function ensurePluginCss() {
+    for (const file of ["lora-switcher.css", "gen-control.css"]) {
+        const id = "comfy-css-" + file.replace(/\W+/g, "-");
+        if (document.getElementById(id)) continue;
+        const link = document.createElement("link");
+        link.id = id;
+        link.rel = "stylesheet";
+        link.href = `${extensionFolderPath}/${file}`;
+        document.head.appendChild(link);
+    }
+}
+
+function ensureLoraDefaultGroup() {
+    const gs = getLoraSwitcher();
+    if (Object.keys(gs.groups).length) return;
+    const state = getCurrentLoraState();
+    if (!state.ok || !state.entries.length) return;
+    gs.groups["默认"] = cloneLoraEntries(state.entries);
+    gs.activeGroup = "默认";
+    saveSettingsDebounced();
+}
+
+function renderLoraChips($container, compact) {
+    const gs = getLoraSwitcher();
+    $container.empty();
+    const names = Object.keys(gs.groups);
+    if (!names.length) {
+        $container.append($("<span class='comfy-lora-empty'>").text("还没有 LoRA 组"));
+        return;
+    }
+    for (const name of names) {
+        const entries = normalizeLoraEntries(gs.groups[name]);
+        const active = entries.filter(e => e.active).length;
+        const $chip = $("<button type='button' class='comfy-lora-chip'>")
+            .attr("data-group", name)
+            .attr("title", `${name} · ${active}/${entries.length} 生效`)
+            .toggleClass("active", gs.activeGroup === name);
+        $chip.append($("<span class='comfy-lora-chip-name'>").text(name));
+        $chip.append($("<small class='comfy-lora-chip-count'>").text(compact ? String(active) : `${active}/${entries.length}`));
+        $container.append($chip);
+    }
+}
+
+function ensureLoraQuickBar() {
+    if ($("#comfy_lora_quickbar").length) return;
+    const $bar = $(`
+        <div id="comfy_lora_quickbar" class="comfy-lora-quickbar comfy-lora-collapsed">
+            <div class="comfy-lora-qb-head">
+                <button type="button" class="comfy-lora-qb-toggle" title="展开 / 收起 LoRA 快速切换">🎨 <span class="comfy-lora-qb-label">LoRA</span> <span class="comfy-lora-qb-caret">▾</span></button>
+            </div>
+            <div class="comfy-lora-qb-body">
+                <div class="comfy-lora-chips comfy-lora-qb-chips"></div>
+                <div class="comfy-lora-qb-current"></div>
+            </div>
+        </div>`);
+    $("body").append($bar);
+    $bar.on("click", ".comfy-lora-qb-toggle", function(e) {
+        e.stopPropagation();
+        const cur = getLoraSwitcher();
+        cur.quickBarOpen = !cur.quickBarOpen;
+        saveSettingsDebounced();
+        renderLoraQuickBar();
+    });
+    $bar.on("click", ".comfy-lora-chip", function(e) {
+        e.stopPropagation();
+        applyLoraGroupToWorkflow($(this).attr("data-group"));
+    });
+}
+
+function renderLoraQuickBar() {
+    const $bar = $("#comfy_lora_quickbar");
+    if (!$bar.length) return;
+    const gs = getLoraSwitcher();
+    const hasGroups = Object.keys(gs.groups).length > 0;
+    const visible = gs.showQuickBar !== false && hasGroups;
+    $bar.toggle(visible);
+    if (!visible) return;
+
+    $bar.toggleClass("comfy-lora-collapsed", gs.quickBarOpen === false);
+    renderLoraChips($bar.find(".comfy-lora-qb-chips"), true);
+
+    const $cur = $bar.find(".comfy-lora-qb-current");
+    const state = getCurrentLoraState();
+    if (!state.ok) {
+        $cur.text(state.error);
+    } else {
+        const names = state.entries.filter(e => e.active).map(e => e.name);
+        $cur.text(names.length ? `当前: ${names.join(" + ")}` : "当前: 无生效 LoRA");
+    }
+}
+
+function renderLoraUI() {
+    const gs = getLoraSwitcher();
+    ensureLoraQuickBar();
+
+    const $chips = $("#comfy_lora_group_chips");
+    if ($chips.length) renderLoraChips($chips, false);
+
+    const state = getCurrentLoraState();
+    const $status = $("#comfy_lora_node_status");
+    if ($status.length) {
+        if (!state.ok) {
+            $status.text(`⚠️ ${state.error}`).css("color", "#ffb46b");
+        } else {
+            const active = state.entries.filter(e => e.active).length;
+            let text = `节点 ${state.nodeId} · ${LORA_KIND_LABELS[state.kind] || state.kind} · 生效 ${active}/${state.entries.length}`;
+            if (gs.activeGroup && gs.groups[gs.activeGroup] && !sameLoraEntries(state.entries, gs.groups[gs.activeGroup])) {
+                text += ` · 与组「${gs.activeGroup}」不一致`;
+            }
+            $status.text(text).css("color", "#9fe29f");
+        }
+    }
+
+    const $list = $("#comfy_lora_current_list");
+    if ($list.length) {
+        $list.empty();
+        if (!state.ok) {
+            $list.append($("<div class='comfy-lora-empty'>").text("加载 API 格式工作流并选中 LoRA 节点后，这里显示当前 LoRA。"));
+        } else if (!state.entries.length) {
+            $list.append($("<div class='comfy-lora-empty'>").text("当前节点没有 LoRA。"));
+        } else {
+            state.entries.forEach((entry, index) => {
+                const $row = $("<div class='comfy-lora-row'>").toggleClass("off", !entry.active).attr("data-index", index);
+                const $check = $("<input type='checkbox' class='comfy-lora-active'>").prop("checked", !!entry.active).attr("title", "启用 / 停用");
+                const $name = $("<span class='comfy-lora-name'>").text(entry.name).attr("title", entry.name);
+                const $strength = $("<input type='number' class='comfy-lora-strength' step='0.05' min='-10' max='10'>")
+                    .val(entry.strength).attr("title", "模型强度 strength");
+                const $clip = $("<input type='number' class='comfy-lora-clip' step='0.05' min='-10' max='10'>")
+                    .val(entry.clipStrength).attr("title", "CLIP 强度 clipStrength");
+                $row.append($check, $name, $strength, $clip);
+                $list.append($row);
+            });
+        }
+    }
+
+    $("#comfy_lora_show_quickbar").prop("checked", gs.showQuickBar !== false);
+    $("#comfy_lora_node_id").val(gs.nodeId || "");
+    renderLoraQuickBar();
+}
+
+function writeLoraEntriesToWorkflow(entries) {
+    const wf = loadedWorkflowData && loadedWorkflowData.data;
+    if (!wf) { toastr.warning("尚未加载工作流"); return; }
+    const gs = getLoraSwitcher();
+    const res = applyLoraGroup(wf, entries, gs.nodeId || "");
+    if (!res.ok) { toastr.warning(res.error || "写入 LoRA 失败"); return; }
+    saveSettingsDebounced();
+    renderLoraUI();
+}
+
+function applyLoraGroupToWorkflow(name) {
+    if (!name) return;
+    const gs = getLoraSwitcher();
+    const group = gs.groups[name];
+    if (!group) return;
+    const wf = loadedWorkflowData && loadedWorkflowData.data;
+    if (!wf) { toastr.warning("尚未加载工作流，无法切换 LoRA 组"); return; }
+    const res = applyLoraGroup(wf, group, gs.nodeId || "");
+    if (!res.ok) { toastr.warning(res.error || "切换 LoRA 组失败"); return; }
+    gs.activeGroup = name;
+    saveSettingsDebounced();
+    renderLoraUI();
+    toastr.success(`LoRA 组「${name}」已生效（${res.activeCount} 个 LoRA）`);
 }
 
 async function handlePromptInjection(eventData) {
-    // 禁用注入，由世界书控制
+    // 不做提示词注入（由世界书控制）；只在发给 AI 的聊天上下文里剥掉插件自己的图片 / 生成按钮标记，
+    // 防止 AI 在历史里看到 <span class="comfy-gen-btn"> 或重抽按钮（预设隐藏正则之外再兜底一层）。
+    const chat = eventData && Array.isArray(eventData.chat) ? eventData.chat : null;
+    if (!chat) return;
+    for (const item of chat) {
+        if (item && typeof item.content === "string" && /comfy-gen-btn|comfy-reroll-btn|st-comfy-inline-img/.test(item.content)) {
+            item.content = stripComfyUiMarkup(item.content);
+        }
+    }
+}
+
+function getGenerationMode() {
+    return extension_settings[extensionName].generationMode === "auto" ? "auto" : "manual";
+}
+
+function setMessageText(message, text) {
+    message.mes = text;
+    if (Array.isArray(message.swipes) && typeof message.swipe_id === 'number') {
+        message.swipes[message.swipe_id] = text;
+    }
+}
+
+function ensureComfyJobs(message) {
+    if (!message.extra || typeof message.extra !== "object") message.extra = {};
+    if (!message.extra.comfyJobs || typeof message.extra.comfyJobs !== "object") message.extra.comfyJobs = {};
+    return message.extra.comfyJobs;
+}
+
+// 等待 ComfyUI 出图期间用户可能切换了聊天：回来后如果不在同一个聊天里就别再动 DOM。
+function isSameChat(context, chatRef, chatFileId) {
+    const cur = getContext();
+    if (cur.chat !== chatRef) return false;
+    if (chatFileId && typeof cur.getCurrentChatId === "function" && cur.getCurrentChatId() !== chatFileId) return false;
+    return true;
+}
+
+function buildPendingHtml(jobId) {
+    return `<span class="comfy-gen-btn" data-comfy-job="${escapeHtmlAttr(jobId)}" role="button" title="点击让 ComfyUI 生成这张插图">🎨 生成插图</span>`;
+}
+
+function buildImageTag(imgUrl, prompt, imgId) {
+    const safeTitle = escapeHtmlAttr(prompt);
+    return `<img class="st-comfy-inline-img" data-comfy-img="${escapeHtmlAttr(imgId)}" src="${escapeHtmlAttr(imgUrl)}" title="${safeTitle}" style="max-width:80%; border-radius:5px; cursor:pointer;" onclick="window.open(this.src)">`;
+}
+
+function buildImageHtml(imgUrl, prompt, imgId) {
+    return `<br>${buildImageTag(imgUrl, prompt, imgId)}<span class="comfy-reroll-btn" data-comfy-img="${escapeHtmlAttr(imgId)}" role="button" title="重新抽卡（换一个种子再生成）">🔄 重抽</span><br>`;
+}
+
+// 用户点击「生成插图」占位按钮：此时才真正向 ComfyUI 发送请求（手动模式 / 自动模式失败后的重试共用）。
+async function handlePendingGenerateClick(e) {
+    e.preventDefault();
+    e.stopPropagation();
+    const $btn = $(this);
+    if ($btn.hasClass("is-loading")) return;
+
+    const $mesEl = $btn.closest(".mes");
+    const mesid = Number($mesEl.attr("mesid"));
+    const context = getContext();
+    const chatRef = context.chat;
+    const chatFileId = typeof context.getCurrentChatId === "function" ? context.getCurrentChatId() : "";
+    const message = chatRef && chatRef[mesid];
+    const jobId = $btn.attr("data-comfy-job");
+    const job = message && message.extra && message.extra.comfyJobs && message.extra.comfyJobs[jobId];
+    if (!message || !job || !job.prompt) {
+        toastr.warning("找不到这条生成任务（可能消息已被编辑）");
+        return;
+    }
+    if (!loadedWorkflowData) {
+        toastr.warning("未加载工作流，无法生成");
+        return;
+    }
+
+    $btn.addClass("is-loading").removeClass("is-failed").text("⏳ 生成中...");
+    const imgUrl = await runComfyGeneration(job.prompt, "button");
+    if (!isSameChat(context, chatRef, chatFileId)) return; // 等待期间切换了聊天，不再改旧消息
+
+    if (!imgUrl) {
+        job.status = "failed";
+        job.error = lastComfyError || "";
+        $btn.removeClass("is-loading").addClass("is-failed").text("⚠️ 生成失败，点此重试");
+        toastr.error(`生成失败${lastComfyError ? "：" + lastComfyError : ""}`);
+        return;
+    }
+
+    job.status = "done";
+    job.url = imgUrl;
+    job.error = "";
+    const imgId = makeJobId();
+    const res = replacePendingMarker(message.mes, jobId, buildImageHtml(imgUrl, job.prompt, imgId));
+    if (!res.replaced) {
+        toastr.warning("图片已生成，但消息里找不到生成按钮（消息可能已被编辑或切换了回复）");
+        return;
+    }
+    setMessageText(message, res.mes);
+    updateMessageBlock(mesid, message);
+    context.saveChat();
+    toastr.success("插图已生成");
+}
+
+// 用户点击图片旁的「重抽」：用原提示词 + 新随机种子重新出图，并替换消息里那张图。
+async function handleRerollClick(e) {
+    e.preventDefault();
+    e.stopPropagation();
+    const $btn = $(this);
+    if ($btn.hasClass("is-loading")) return;
+
+    const $mesEl = $btn.closest(".mes");
+    const mesid = Number($mesEl.attr("mesid"));
+    const context = getContext();
+    const chatRef = context.chat;
+    const chatFileId = typeof context.getCurrentChatId === "function" ? context.getCurrentChatId() : "";
+    const message = chatRef && chatRef[mesid];
+    if (!message) return;
+
+    const imgId = $btn.attr("data-comfy-img");
+    let $img = $mesEl.find("img.st-comfy-inline-img").filter(function() {
+        return $(this).attr("data-comfy-img") === imgId;
+    }).first();
+    if (!$img.length) $img = $btn.prevAll("img.st-comfy-inline-img").first();
+    const prompt = $img.length ? $img.attr("title") : "";
+    if (!prompt) {
+        toastr.warning("找不到这张图的提示词，无法重抽");
+        return;
+    }
+    if (!loadedWorkflowData) {
+        toastr.warning("未加载工作流，无法重抽");
+        return;
+    }
+
+    const oldLabel = $btn.text();
+    $btn.addClass("is-loading").text("⏳");
+    const imgUrl = await runComfyGeneration(prompt, "button", { forceRandomSeed: true });
+    if (!isSameChat(context, chatRef, chatFileId)) return;
+    if (!imgUrl) {
+        $btn.removeClass("is-loading").text(oldLabel);
+        toastr.error(`重抽失败${lastComfyError ? "：" + lastComfyError : ""}`);
+        return;
+    }
+
+    const res = replaceImageTag(message.mes, imgId, buildImageTag(imgUrl, prompt, imgId));
+    if (!res.replaced) {
+        $btn.removeClass("is-loading").text(oldLabel);
+        toastr.warning("重抽完成，但消息里找不到这张图的记录");
+        return;
+    }
+    setMessageText(message, res.mes);
+    updateMessageBlock(mesid, message);
+    context.saveChat();
+    toastr.success("已重新抽卡");
 }
 
 async function handleIncomingMessage(msgId) {
@@ -324,6 +801,26 @@ async function handleIncomingMessage(msgId) {
         }
 
         if (rawMatches.length > 0) {
+            // 手动模式：只把 MOSS 标签换成「生成插图」按钮，不发送任何请求，等用户主动点按钮。
+            if (getGenerationMode() === "manual") {
+                setTimeout(() => {
+                    const jobs = ensureComfyJobs(message);
+                    for (const item of rawMatches) {
+                        const jobId = makeJobId();
+                        jobs[jobId] = { prompt: item.prompt, status: "pending", createdAt: Date.now() };
+                        workText = workText.replace(item.full, buildPendingHtml(jobId));
+                    }
+                    // 还原被隔离的思维链区块
+                    thinkBlocks.forEach((block, i) => {
+                        workText = workText.replace(`\u0000COMFY_THINK_${i}\u0000`, block);
+                    });
+                    setMessageText(message, workText);
+                    updateMessageBlock(lastMsgId, message);
+                    context.saveChat();
+                }, 100);
+                return;
+            }
+
             if (!loadedWorkflowData) {
                 toastr.warning("⚠️ 拦截：未选择工作流");
                 return;
@@ -350,27 +847,25 @@ async function handleIncomingMessage(msgId) {
                         else if (s.insertType === 'replace') {
                             // prompt 里可能含中文双引号或 JSON 引号，直接塞进 title="" 会截断属性，必须先转义；
                             // 还要把换行/回车转成实体，否则 CommonMark 遇到空行会截断跨行 HTML 标签导致 <img> 不显示。
-                            const safeTitle = String(prompt)
-                                .replace(/&/g, "&amp;")
-                                .replace(/"/g, "&quot;")
-                                .replace(/</g, "&lt;")
-                                .replace(/>/g, "&gt;")
-                                .replace(/\r?\n/g, "&#10;");
-                            const htmlTag = `<br><img class="st-comfy-inline-img" src="${imgUrl}" title="${safeTitle}" style="max-width:80%; border-radius:5px; cursor:pointer;" onclick="window.open(this.src)"><br>`;
-                            workText = workText.replace(item.full, htmlTag);
+                            const imgId = makeJobId();
+                            workText = workText.replace(item.full, buildImageHtml(imgUrl, prompt, imgId));
                         }
                     } else {
-                        toastr.error("生成失败");
+                        toastr.error(`生成失败${lastComfyError ? "：" + lastComfyError : ""}`);
+                        // 失败时也换成「生成插图」按钮（带失败记录），断线后可随时点按钮重试，标签也不会裸露在正文里
+                        if (s.insertType === 'replace') {
+                            const jobs = ensureComfyJobs(message);
+                            const jobId = makeJobId();
+                            jobs[jobId] = { prompt, status: "failed", error: lastComfyError || "", createdAt: Date.now() };
+                            workText = workText.replace(item.full, buildPendingHtml(jobId));
+                        }
                     }
                 }
                 // 还原被隔离的思维链区块
                 thinkBlocks.forEach((block, i) => {
                     workText = workText.replace(`\u0000COMFY_THINK_${i}\u0000`, block);
                 });
-                message.mes = workText;
-                if (Array.isArray(message.swipes) && typeof message.swipe_id === 'number') {
-                    message.swipes[message.swipe_id] = message.mes;
-                }
+                setMessageText(message, workText);
                 updateMessageBlock(lastMsgId, message);
                 context.saveChat();
             }, 100);
@@ -378,8 +873,10 @@ async function handleIncomingMessage(msgId) {
     } catch (err) { console.error(err); }
 }
 
-async function runComfyGeneration(promptText, mode) {
+async function runComfyGeneration(promptText, mode, options = {}) {
+    lastComfyError = "";
     if (!loadedWorkflowData || !loadedWorkflowData.data) { 
+        lastComfyError = "未加载工作流";
         if(mode === 'manual') alert("请先选择或导入 API JSON！");
         return null; 
     }
@@ -405,14 +902,42 @@ async function runComfyGeneration(promptText, mode) {
         }
         if (!found) throw new Error("输入节点无文本字段");
 
+        // 每次生成/重抽随机种子（抽卡）；用户可在设置里关闭，重抽按钮强制随机
+        const shouldRandomize = options.forceRandomSeed === true || extension_settings[extensionName].randomizeSeed !== false;
+        if (shouldRandomize) randomizeWorkflowSeeds(workflow);
+
         const res = await fetch(`${apiUrl}/prompt`, {
             method: "POST", headers: {"Content-Type": "application/json"},
             body: JSON.stringify({ prompt: workflow })
         });
         
-        if (!res.ok) throw new Error("API 连接失败，请检查 URL 和跨域设置");
+        if (!res.ok) {
+            // 把 ComfyUI 的校验错误（例如缺 LoRA、节点报错）带出来，方便排查 / 重新选 LoRA 组
+            let detail = "";
+            try {
+                const body = await res.json();
+                const parts = [];
+                if (body) {
+                    const err = body.error;
+                    if (typeof err === "string") parts.push(err);
+                    else if (err && typeof err === "object") parts.push([err.message, err.details].filter(Boolean).join(" "));
+                    if (body.node_errors && typeof body.node_errors === "object") {
+                        for (const [nid, info] of Object.entries(body.node_errors)) {
+                            const msgs = (info && Array.isArray(info.errors) ? info.errors : []).map(x => {
+                                if (typeof x === "string") return x;
+                                return [x && x.message, x && x.details].filter(Boolean).join(" ");
+                            }).filter(Boolean);
+                            if (msgs.length) parts.push(`节点${nid}: ${msgs.join("; ")}`);
+                        }
+                    }
+                }
+                detail = parts.filter(Boolean).join(" | ").slice(0, 300);
+            } catch (e) { /* 响应不是 JSON 就只报状态码 */ }
+            throw new Error(`ComfyUI 拒绝了请求（HTTP ${res.status}）${detail ? "：" + detail : "，请检查 URL 和跨域设置"}`);
+        }
         const data = await res.json();
         const pid = data.prompt_id;
+        if (!pid) throw new Error("ComfyUI 返回里没有 prompt_id");
         
         const url = await waitForImageSafe(pid, outputId);
         
@@ -420,8 +945,9 @@ async function runComfyGeneration(promptText, mode) {
         return url;
 
     } catch (err) {
+        lastComfyError = err && err.message ? err.message : String(err);
         console.error(err);
-        if (mode === 'manual') alert(err.message);
+        if (mode === 'manual') alert(lastComfyError);
         return null;
     }
 }
@@ -430,11 +956,14 @@ async function waitForImageSafe(promptId, targetOutputId) {
     const apiUrl = getComfyUrl(); // 使用动态获取的 URL
     return new Promise((resolve, reject) => {
         let attempts = 0;
+        let failStreak = 0;
         const timer = setInterval(async () => {
             attempts++;
-            if (attempts > 600) { clearInterval(timer); reject(new Error("超时")); return; }
+            if (attempts > 600) { clearInterval(timer); reject(new Error("等待出图超时")); return; }
             try {
                 const hRes = await fetch(`${apiUrl}/history/${promptId}`);
+                if (!hRes.ok) throw new Error(`HTTP ${hRes.status}`);
+                failStreak = 0;
                 const hData = await hRes.json();
                 
                 if (hData[promptId] && hData[promptId].outputs) {
@@ -463,7 +992,14 @@ async function waitForImageSafe(promptId, targetOutputId) {
                      }
                      return;
                 }
-            } catch (e) { }
+            } catch (e) {
+                // 连续多次连不上 ComfyUI（断线 / 服务关闭）就尽快失败，让按钮回到可重试状态
+                failStreak++;
+                if (failStreak >= 5) {
+                    clearInterval(timer);
+                    reject(new Error(`与 ComfyUI 的连接中断（${apiUrl}）`));
+                }
+            }
         }, 1000);
     });
 }
