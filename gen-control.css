@@ -1,6 +1,11 @@
-/* 手动生成按钮 / 重抽按钮（内嵌在聊天消息里） */
+/* 手动生成按钮 / 重抽按钮（内嵌在聊天消息里）
+ *
+ * 注意：酒馆的 DOMPurify MESSAGE_SANITIZE 钩子会把消息 HTML 的 class 统一改写成 custom-xxx
+ * （comfy-gen-btn → custom-comfy-gen-btn），所以这里一律用 data-comfy-* 属性选择器，不依赖 class 名。
+ * 动态加上的 is-loading / is-failed 是渲染后由 JS 直接 addClass 的，不会被改写。
+ */
 
-.comfy-gen-btn {
+[data-comfy-gen] {
     display: inline-flex;
     align-items: center;
     gap: 4px;
@@ -17,23 +22,23 @@
     vertical-align: middle;
 }
 
-.comfy-gen-btn:hover {
+[data-comfy-gen]:hover {
     background: rgba(46, 107, 214, 0.34);
     color: #fff;
 }
 
-.comfy-gen-btn.is-loading {
+[data-comfy-gen].is-loading {
     opacity: 0.7;
     cursor: progress;
 }
 
-.comfy-gen-btn.is-failed {
+[data-comfy-gen].is-failed {
     border-color: rgba(255, 120, 120, 0.75);
     background: rgba(214, 46, 46, 0.16);
     color: #ff9b9b;
 }
 
-.comfy-reroll-btn {
+[data-comfy-reroll] {
     display: inline-flex;
     align-items: center;
     gap: 3px;
@@ -51,13 +56,13 @@
     white-space: nowrap;
 }
 
-.comfy-reroll-btn:hover {
+[data-comfy-reroll]:hover {
     background: rgba(0, 0, 0, 0.7);
     color: #fff;
     border-color: rgba(255, 255, 255, 0.45);
 }
 
-.comfy-reroll-btn.is-loading {
+[data-comfy-reroll].is-loading {
     opacity: 0.7;
     cursor: progress;
 }

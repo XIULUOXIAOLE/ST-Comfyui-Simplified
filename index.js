@@ -77,8 +77,10 @@ $(function () {
         eventSource.on(event_types.MESSAGE_RECEIVED, handleIncomingMessage);
 
         // 消息内的「生成插图」占位按钮 / 图片旁「重抽」按钮（消息会被反复重渲染，所以用委托）
-        $(document).on("click", ".comfy-gen-btn", handlePendingGenerateClick);
-        $(document).on("click", ".comfy-reroll-btn", handleRerollClick);
+        // 注意：酒馆的 DOMPurify MESSAGE_SANITIZE 钩子会给消息里 HTML 的 class 统一加 custom- 前缀，
+        // 所以消息内的按钮/图片一律用 data-comfy-* 属性选择，不能依赖 class 名。
+        $(document).on("click", "[data-comfy-gen]", handlePendingGenerateClick);
+        $(document).on("click", "[data-comfy-reroll]", handleRerollClick);
     })();
 });
 
@@ -652,7 +654,7 @@ function isSameChat(context, chatRef, chatFileId) {
 }
 
 function buildPendingHtml(jobId) {
-    return `<span class="comfy-gen-btn" data-comfy-job="${escapeHtmlAttr(jobId)}" role="button" title="点击让 ComfyUI 生成这张插图">🎨 生成插图</span>`;
+    return `<span class="comfy-gen-btn" data-comfy-gen="1" data-comfy-job="${escapeHtmlAttr(jobId)}" role="button" title="点击让 ComfyUI 生成这张插图">🎨 生成插图</span>`;
 }
 
 function buildImageTag(imgUrl, prompt, imgId) {
@@ -661,7 +663,20 @@ function buildImageTag(imgUrl, prompt, imgId) {
 }
 
 function buildImageHtml(imgUrl, prompt, imgId) {
-    return `<br>${buildImageTag(imgUrl, prompt, imgId)}<span class="comfy-reroll-btn" data-comfy-img="${escapeHtmlAttr(imgId)}" role="button" title="重新抽卡（换一个种子再生成）">🔄 重抽</span><br>`;
+    return `<br>${buildImageTag(imgUrl, prompt, imgId)}<span class="comfy-reroll-btn" data-comfy-reroll="1" data-comfy-img="${escapeHtmlAttr(imgId)}" role="button" title="重新抽卡（换一个种子再生成）">🔄 重抽</span><br>`;
+}
+
+// 酒馆设置「Show <tags> in responses（encode_tags）」开启时，消息里的 HTML 会被转义成纯文字，按钮无法渲染。
+// 渲染后做一次探测并提示（只提示一次，避免刷屏）。
+let comfyEncodeTagsWarned = false;
+function warnIfComfyMarkupEscaped(mesid) {
+    if (comfyEncodeTagsWarned) return;
+    const $text = $(`.mes[mesid="${mesid}"] .mes_text`);
+    if (!$text.length || $text.find("[data-comfy-gen]").length) return;
+    if (String($text.text() || "").includes("comfy-gen-btn")) {
+        comfyEncodeTagsWarned = true;
+        toastr.warning("「生成插图」按钮被酒馆转义成了文字：请到用户设置关闭「Show <tags> in responses（显示标签）」后刷新页面", "生成按钮", { timeOut: 8000 });
+    }
 }
 
 // 用户点击「生成插图」占位按钮：此时才真正向 ComfyUI 发送请求（手动模式 / 自动模式失败后的重试共用）。
@@ -731,10 +746,10 @@ async function handleRerollClick(e) {
     if (!message) return;
 
     const imgId = $btn.attr("data-comfy-img");
-    let $img = $mesEl.find("img.st-comfy-inline-img").filter(function() {
+    let $img = $mesEl.find("img[data-comfy-img]").filter(function() {
         return $(this).attr("data-comfy-img") === imgId;
     }).first();
-    if (!$img.length) $img = $btn.prevAll("img.st-comfy-inline-img").first();
+    if (!$img.length) $img = $btn.prevAll("img").first();
     const prompt = $img.length ? $img.attr("title") : "";
     if (!prompt) {
         toastr.warning("找不到这张图的提示词，无法重抽");
@@ -817,6 +832,7 @@ async function handleIncomingMessage(msgId) {
                     setMessageText(message, workText);
                     updateMessageBlock(lastMsgId, message);
                     context.saveChat();
+                    warnIfComfyMarkupEscaped(lastMsgId);
                 }, 100);
                 return;
             }
