@@ -92,6 +92,15 @@
             <button id="comfy_lora_btn_delete_group" class="menu_button" style="flex:1; font-size:0.72em; padding:3px 2px;">删除选中组</button>
             <button id="comfy_lora_btn_refresh" class="menu_button" style="flex:1; font-size:0.72em; padding:3px 2px;">刷新</button>
         </div>
+        <div style="margin-top:6px; border-top:1px dashed rgba(255,255,255,0.12); padding-top:5px;">
+            <div style="font-size:0.72em; opacity:0.75; margin-bottom:3px;">手动输入 LoRA 串（不用先改工作流；写上面的「新组名」再点「文本保存为组」）</div>
+            <textarea id="comfy_lora_manual_text" class="text_pole" rows="3" placeholder="&lt;lora:名字:0.8&gt; &lt;lora:名字2:0.5:0.3&gt;&#10;或每行一个：名字 0.8（也可 名字 模型强度 CLIP强度）" style="width:100%; box-sizing:border-box; font-size:0.75em; font-family:monospace; padding:4px; resize:vertical;"></textarea>
+            <div style="display:flex; gap:4px; margin-top:4px;">
+                <button id="comfy_lora_btn_save_text" class="menu_button" style="flex:1; font-size:0.72em; padding:3px 2px;" title="用文本框内容 + 上面的新组名保存成 LoRA 组，并应用到当前工作流">文本保存为组</button>
+                <button id="comfy_lora_btn_load_text" class="menu_button" style="flex:1; font-size:0.72em; padding:3px 2px;" title="把当前选中的 LoRA 组展开到文本框里，便于修改">载入选中组</button>
+                <button id="comfy_lora_btn_update_text" class="menu_button" style="flex:1; font-size:0.72em; padding:3px 2px;" title="用文本框内容覆盖当前选中的 LoRA 组，并应用到工作流">文本更新选中组</button>
+            </div>
+        </div>
         <label style="display:flex; align-items:center; gap:4px; font-size:0.75em; margin-top:6px; cursor:pointer;">
             <input type="checkbox" id="comfy_lora_show_quickbar"> 在聊天页显示悬浮快速切换栏
         </label>

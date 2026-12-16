@@ -4,7 +4,7 @@
 import { extension_settings, getContext } from "../../../extensions.js";
 import { eventSource, event_types, saveSettingsDebounced, updateMessageBlock, appendMediaToMessage } from "../../../../script.js";
 import { regexFromString } from '../../../utils.js';
-import { readLoraState, applyLoraGroup, normalizeLoraEntries, sameLoraEntries } from './lora-switcher.js';
+import { readLoraState, applyLoraGroup, normalizeLoraEntries, sameLoraEntries, entriesToLoraSyntax, parseLoraText } from './lora-switcher.js';
 import { escapeHtmlAttr, makeJobId, replacePendingMarker, replaceImageTag, stripComfyUiMarkup, randomizeWorkflowSeeds } from './gen-control.js';
 
 const extensionName = "ST-Comfyui-Simplified";
@@ -155,6 +155,9 @@ async function injectUI(container) {
     updateGlobalSettingsUI();
     renderWorkflowList();
     renderLoraUI();
+    if ($("#comfy_lora_manual_text").length && !String($("#comfy_lora_manual_text").val() || "").trim()) {
+        loadGroupTextToTextarea(getLoraSwitcher().activeGroup);
+    }
     // 如果有加载的工作流，立刻更新 ID 输入框的显示
     if (loadedWorkflowData) {
         updateIdInputs(loadedWorkflowData.nodeId, loadedWorkflowData.outputNodeId);
@@ -388,6 +391,28 @@ function bindUIEvents() {
         renderLoraUI();
     });
 
+    // 手动输入 LoRA 串：保存为新组（用上面的新组名输入框）/ 载入选中组 / 更新选中组
+    $("#comfy_lora_btn_save_text").on("click", function() {
+        const name = String($("#comfy_lora_new_group").val() || "").trim();
+        if (!name) { toastr.warning("先在「新组名」输入框填写组名"); return; }
+        if (saveGroupFromTextarea(name)) $("#comfy_lora_new_group").val("");
+    });
+
+    $("#comfy_lora_btn_load_text").on("click", function() {
+        const gs = getLoraSwitcher();
+        const name = gs.activeGroup;
+        if (!name || !gs.groups[name]) { toastr.warning("先点选一个 LoRA 组"); return; }
+        loadGroupTextToTextarea(name);
+        toastr.info(`已把组「${name}」的 LoRA 串载入文本框`);
+    });
+
+    $("#comfy_lora_btn_update_text").on("click", function() {
+        const gs = getLoraSwitcher();
+        const name = gs.activeGroup;
+        if (!name || !gs.groups[name]) { toastr.warning("先点选一个 LoRA 组"); return; }
+        saveGroupFromTextarea(name);
+    });
+
     $("#comfy_lora_current_list").on("change", ".comfy-lora-row input", function() {
         const $row = $(this).closest(".comfy-lora-row");
         const index = Number($row.attr("data-index"));
@@ -613,7 +638,37 @@ function applyLoraGroupToWorkflow(name) {
     gs.activeGroup = name;
     saveSettingsDebounced();
     renderLoraUI();
+    loadGroupTextToTextarea(name);
     toastr.success(`LoRA 组「${name}」已生效（${res.activeCount} 个 LoRA）`);
+}
+
+function loadGroupTextToTextarea(name) {
+    const $ta = $("#comfy_lora_manual_text");
+    if (!$ta.length) return;
+    const gs = getLoraSwitcher();
+    const group = name && gs.groups ? gs.groups[name] : null;
+    $ta.val(group ? entriesToLoraSyntax(group) : "");
+}
+
+// 文本框内容 → 解析成 LoRA 条目 → 存进组并尽量应用到当前工作流（已有同名组时先确认覆盖）
+function saveGroupFromTextarea(name) {
+    const gs = getLoraSwitcher();
+    const entries = normalizeLoraEntries(parseLoraText($("#comfy_lora_manual_text").val() || ""));
+    if (!entries.length) {
+        toastr.warning("没有识别到 LoRA：用 <lora:名字:强度> 标签，或每行写「名字 强度」");
+        return false;
+    }
+    if (gs.groups[name] && !confirm(`LoRA 组「${name}」已存在，覆盖吗？`)) return false;
+    gs.groups[name] = entries;
+    gs.activeGroup = name;
+    const wf = loadedWorkflowData && loadedWorkflowData.data;
+    const res = wf ? applyLoraGroup(wf, entries, gs.nodeId || "") : { ok: false, error: "尚未加载工作流" };
+    saveSettingsDebounced();
+    renderLoraUI();
+    loadGroupTextToTextarea(name);
+    if (res.ok) toastr.success(`LoRA 组「${name}」已保存并应用（${res.activeCount} 个生效）`);
+    else toastr.info(`LoRA 组「${name}」已保存（未应用到工作流：${res.error || "未知原因"}）`);
+    return true;
 }
 
 async function handlePromptInjection(eventData) {

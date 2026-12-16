@@ -121,6 +121,82 @@ export function parseLoraSyntax(text) {
     return entries;
 }
 
+// 手动输入 LoRA 串（面板文本框）用的宽松解析器：
+//   1) `<lora:名字:强度>` / `<lora:名字:模型强度:CLIP强度>` / `<lora:名字>`（强度默认 1）
+//      —— 名字里可以有冒号（如 `2b (nier:automata)`），从右往左剥离数字强度。
+//   2) 没写 `<lora:...>` 时按行解析：`名字` / `名字 强度` / `名字 模型强度 CLIP强度`
+//      （分隔符空格 / 制表符 / 逗号 / 冒号均可；`//` 或行首 `#` 开头的行忽略）。
+// 行格式里名字以「空格+纯数字」结尾时会被当成强度，有歧义的名字请用 `<lora:...>` 标签写法。
+export function parseLoraText(text) {
+    const src = String(text ?? "");
+    const entries = [];
+    const isNum = (value) => typeof value === "string" && value.trim() !== "" && Number.isFinite(Number(value));
+    const push = (name, strength, clipStrength) => {
+        const trimmed = String(name || "").trim();
+        if (!trimmed) return;
+        const model = Number.isFinite(strength) ? strength : 1;
+        const clip = Number.isFinite(clipStrength) ? clipStrength : model;
+        entries.push({
+            name: trimmed,
+            strength: model,
+            clipStrength: clip,
+            active: true,
+            expanded: clip !== model,
+            locked: false,
+            selected: false,
+        });
+    };
+
+    // 1) <lora:...> 标签
+    const tagRe = /<lora:([^>]+)>/gi;
+    let m;
+    while ((m = tagRe.exec(src))) {
+        const parts = m[1].split(":").map(s => s.trim());
+        let strength = 1;
+        let clipStrength = 1;
+        if (parts.length >= 2 && isNum(parts[parts.length - 1])) {
+            clipStrength = Number(parts.pop());
+            strength = clipStrength;
+            if (parts.length >= 2 && isNum(parts[parts.length - 1])) {
+                const nameWithoutModel = parts.slice(0, -1).join(":").trim();
+                if (nameWithoutModel) {
+                    strength = Number(parts.pop());
+                }
+            }
+        }
+        push(parts.join(":"), strength, clipStrength);
+    }
+    if (entries.length) return entries;
+
+    // 2) 逐行：名字 [强度 [CLIP强度]]
+    const takeTrailingNum = (line) => {
+        const mm = line.match(/^(.*?)[\s,，:：]+(-?\d+(?:\.\d+)?)$/);
+        return mm ? { head: mm[1].trim(), num: Number(mm[2]) } : null;
+    };
+    for (const rawLine of src.split(/\r?\n/)) {
+        let line = rawLine.trim();
+        if (!line || line.startsWith("//") || line.startsWith("#")) continue;
+        line = line.replace(/\s+\/\/.*$/, "").trim();
+        if (!line) continue;
+        let strength = 1;
+        let clipStrength = 1;
+        const first = takeTrailingNum(line);
+        if (first && first.head) {
+            line = first.head;
+            strength = first.num;
+            clipStrength = first.num;
+            const second = takeTrailingNum(line);
+            if (second && second.head) {
+                line = second.head;
+                clipStrength = strength;
+                strength = second.num;
+            }
+        }
+        push(line, strength, clipStrength);
+    }
+    return entries;
+}
+
 function formatStrength(value) {
     const n = toFiniteNumber(value, 0);
     return String(Math.round(n * 10000) / 10000);
