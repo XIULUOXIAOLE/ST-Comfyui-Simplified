@@ -1,0 +1,61 @@
+/* MOSS Director v6 短场景导演：只美化插件追加的原生面板，不改消息正文 */
+.moss-director-panel {
+    display: block;
+    margin: 10px 0 4px;
+    padding: 10px;
+    border: 1px solid rgba(125, 211, 252, 0.32);
+    border-radius: 10px;
+    background: linear-gradient(150deg, rgba(13, 27, 43, 0.92), rgba(22, 35, 54, 0.86));
+    color: #e6eef8;
+    font-size: 0.88em;
+    line-height: 1.45;
+    text-align: left;
+    box-shadow: 0 3px 12px rgba(0, 0, 0, 0.18);
+}
+.moss-director-head, .moss-scene-head, .moss-scene-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.moss-director-head { margin-bottom: 8px; color: #bae6fd; }
+.moss-director-head span { font-size: 0.85em; opacity: 0.82; }
+.moss-scene-card {
+    margin-top: 8px;
+    padding: 8px;
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    border-radius: 8px;
+    background: rgba(4, 12, 22, 0.34);
+}
+.moss-scene-head { font-weight: 600; margin-bottom: 6px; }
+.moss-scene-status { font-weight: 400; font-size: 0.82em; opacity: 0.8; }
+.moss-scene-status[data-status="ready"], .moss-scene-status[data-status="image_ready"] { color: #86efac; opacity: 1; }
+.moss-scene-status[data-status="failed"] { color: #fca5a5; opacity: 1; }
+.moss-scene-draft {
+    display: block;
+    width: 100%;
+    min-height: 64px;
+    box-sizing: border-box;
+    resize: vertical;
+    padding: 6px 8px;
+    border-radius: 6px;
+    line-height: 1.45;
+    font-family: ui-monospace, SFMono-Regular, Consolas, "Microsoft YaHei", monospace;
+    font-size: 0.94em;
+    background: rgba(4, 10, 18, 0.6);
+    color: #e6eef8;
+    border: 1px solid rgba(125, 211, 252, 0.25);
+}
+.moss-scene-draft:disabled { opacity: 0.72; cursor: not-allowed; }
+.moss-scene-context { margin: 5px 0; font-size: 0.82em; opacity: 0.82; }
+.moss-scene-context summary { cursor: pointer; color: #93c5fd; }
+.moss-scene-context div { margin-top: 4px; padding: 6px 8px; border-left: 2px solid rgba(147, 197, 253, 0.5); white-space: pre-wrap; word-break: break-word; }
+.moss-director-hint { margin: 5px 0; font-size: 0.82em; color: #fde68a; }
+.moss-director-error { margin: 5px 0; padding: 5px 8px; border-radius: 5px; color: #fecaca; background: rgba(127, 29, 29, 0.35); font-size: 0.84em; word-break: break-word; }
+.moss-director-image { display: block; max-width: min(100%, 520px); max-height: 720px; width: auto; height: auto; margin: 8px auto 4px; border-radius: 6px; cursor: zoom-in; }
+.moss-scene-actions { margin-top: 6px; justify-content: flex-start; }
+.moss-director-panel .moss-btn { width: auto; font-size: 0.86em; padding: 4px 9px; margin: 0; white-space: normal; }
+.moss-director-panel .moss-primary { background: rgba(14, 116, 144, 0.62); border-color: rgba(125, 211, 252, 0.55); }
+.moss-director-wait { font-size: 0.86em; color: #bae6fd; }
+.moss-settings-note { font-size: 0.76em; color: #aab6c5; margin-top: 4px; line-height: 1.4; }

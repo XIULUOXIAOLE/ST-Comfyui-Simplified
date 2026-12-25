@@ -110,6 +110,32 @@
         </div>
     </div>
 
+    <!-- 4. MOSS Director v6 短场景导演 -->
+    <div id="moss_director_settings" style="background: rgba(0,0,0,0.2); padding: 8px; border-radius: 5px; margin-bottom: 8px;">
+        <label style="font-weight:bold; font-size:0.9em;">4. 🎬 MOSS 短场景导演</label>
+        <div style="font-size:0.75em; opacity:0.78; margin-top:3px; line-height:1.4;">
+            解析正文 story_scene / game 内成对的 moss_scene 短描述；先润色成可编辑预览，再由你确认出图。
+        </div>
+        <select id="moss_director_mode" class="text_pole" style="font-size:0.8em; width:100%; margin-top:6px; box-sizing:border-box;">
+            <option value="manual">手动（默认：显示场景卡片，点「生成预览」才调用）</option>
+            <option value="auto">自动（收到回复后自动生成预览，出图仍需确认）</option>
+        </select>
+        <div style="font-size:0.75em; opacity:0.78; margin-top:8px;">MOSS Director v6 节点 mode（普通生成 / 测试生成）</div>
+        <select id="moss_director_node_mode" class="text_pole" style="font-size:0.8em; width:100%; margin-top:3px; box-sizing:border-box;" title="写入本次提交副本的 MossDirector.inputs.mode，不修改已保存的工作流 JSON">
+            <option value="bypass">bypass（默认：跳过节点再次导演，沿用现有行为）</option>
+            <option value="direct">direct（正文小说 → 提示词）</option>
+            <option value="enhance">enhance（增强描述 / Tag）</option>
+            <option value="reconstruct">reconstruct（反推 / 重建提示词）</option>
+        </select>
+        <div class="moss-settings-note" style="margin-top:4px;">
+            仅影响测试生成、普通插图按钮等；短场景卡片提交始终 bypass，防止已处理成稿被重复导演。
+        </div>
+        <input type="password" id="moss_director_token" class="text_pole" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="可选：X-Moss-Token（仅本次页面内存，不保存）" style="width:100%; margin-top:6px; box-sizing:border-box; font-size:0.78em; font-family:monospace;">
+        <div class="moss-settings-note">
+            手动模式不发请求；自动模式只自动做预览润色。预览稿可直接编辑后出图；失败可重试，重抽图片复用原稿，不重复调用润色。跨聊天与 swipe 的预览状态写入消息 extra，不会写进主对话正文。
+        </div>
+    </div>
+
     <!-- 底部测试区域 -->
     <div style="border-top: 1px solid rgba(255,255,255,0.1); padding-top: 8px;">
         <textarea id="comfy_test_prompt" class="text_pole" rows="1" placeholder="测试提示词..." style="width:100%; box-sizing: border-box;"></textarea>

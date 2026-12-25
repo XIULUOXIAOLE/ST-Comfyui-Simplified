@@ -6,6 +6,15 @@ import { eventSource, event_types, saveSettingsDebounced, updateMessageBlock, ap
 import { regexFromString } from '../../../utils.js';
 import { readLoraState, applyLoraGroup, normalizeLoraEntries, sameLoraEntries, entriesToLoraSyntax, parseLoraText } from './lora-switcher.js';
 import { escapeHtmlAttr, makeJobId, replacePendingMarker, replaceImageTag, stripComfyUiMarkup, randomizeWorkflowSeeds } from './gen-control.js';
+import {
+    MossDirectorService,
+    applyMossDirectorBypass,
+    applyMossDirectorNodeMode,
+    getMessageText,
+    normalizeMossDirectorNodeMode,
+    renderMossDirectorPanel,
+    stripMossDirectorUi,
+} from './moss-director.js';
 
 const extensionName = "ST-Comfyui-Simplified";
 const extensionFolderPath = `scripts/extensions/third-party/${extensionName}`;
@@ -35,11 +44,18 @@ const defaultSettings = {
     // 手动生成按钮：manual = 收到回复只放「生成插图」按钮，由用户点按钮才发请求；auto = 收到回复立即请求出图
     generationMode: "manual",
     // 每次生成/重抽都用新的随机种子（不勾则始终用工作流里存的固定种子）
-    randomizeSeed: true
+    randomizeSeed: true,
+    // MOSS Director v6 短场景：默认只展示可编辑预览入口，不自动润色；token 不入设置。
+    mossDirectorMode: "manual",
+    mossDirectorProfile: "default",
+    // 普通生成的 MossDirector 节点 mode；默认 bypass 保持旧行为，短场景成稿始终强制 bypass。
+    mossDirectorNodeMode: "bypass"
 };
 
 let loadedWorkflowData = null; // 当前加载的完整数据对象 (包含 json 和 id)
 let lastComfyError = ""; // 最近一次 ComfyUI 请求失败原因（给按钮 toast / 手动测试 alert 用）
+let mossDirectorService = null;
+const directorRenderTimers = new Map();
 
 $(function () {
     (async function () {
@@ -65,6 +81,7 @@ $(function () {
         ensurePluginCss();
         ensureLoraQuickBar();
         renderLoraUI();
+        initMossDirectorService();
 
         // 强制UI加载
         setInterval(() => {
@@ -75,12 +92,14 @@ $(function () {
 
         eventSource.on(event_types.CHAT_COMPLETION_PROMPT_READY, handlePromptInjection);
         eventSource.on(event_types.MESSAGE_RECEIVED, handleIncomingMessage);
+        bindMossDirectorEvents();
 
         // 消息内的「生成插图」占位按钮 / 图片旁「重抽」按钮（消息会被反复重渲染，所以用委托）
         // 注意：酒馆的 DOMPurify MESSAGE_SANITIZE 钩子会给消息里 HTML 的 class 统一加 custom- 前缀，
         // 所以消息内的按钮/图片一律用 data-comfy-* 属性选择，不能依赖 class 名。
         $(document).on("click", "[data-comfy-gen]", handlePendingGenerateClick);
         $(document).on("click", "[data-comfy-reroll]", handleRerollClick);
+        scheduleMossDirectorRenderAll(150);
     })();
 });
 
@@ -342,6 +361,20 @@ function bindUIEvents() {
         saveSettingsDebounced();
     });
 
+    // ---- MOSS Director v6 短场景导演 ----
+    $("#moss_director_mode").on("change", function() {
+        extension_settings[extensionName].mossDirectorMode = $(this).val() === "auto" ? "auto" : "manual";
+        saveSettingsDebounced();
+    });
+    $("#moss_director_node_mode").on("change", function() {
+        extension_settings[extensionName].mossDirectorNodeMode = normalizeMossDirectorNodeMode($(this).val());
+        saveSettingsDebounced();
+    });
+    // 可选访问令牌仅保存在 mossDirectorService 的内存字段；input 事件不调用 saveSettingsDebounced。
+    $("#moss_director_token").on("input", function() {
+        if (mossDirectorService) mossDirectorService.setToken($(this).val());
+    });
+
     // 注意：.inline-drawer-content 自身绑了 stopPropagation，所以委托要挂在它身上（同一元素上两个处理器都会执行）
     $("#comfy_ui_drawer .inline-drawer-content").on("click", ".comfy-lora-chip", function(e) {
         e.stopPropagation();
@@ -448,6 +481,8 @@ function updateGlobalSettingsUI() {
     $("#comfy_lora_show_quickbar").prop("checked", s.loraSwitcher.showQuickBar !== false);
     $("#comfy_generation_mode").val(s.generationMode === "auto" ? "auto" : "manual");
     $("#comfy_randomize_seed").prop("checked", s.randomizeSeed !== false);
+    $("#moss_director_mode").val(s.mossDirectorMode === "auto" ? "auto" : "manual");
+    $("#moss_director_node_mode").val(normalizeMossDirectorNodeMode(s.mossDirectorNodeMode));
 }
 
 // ===================== LoRA 切换器 =====================
@@ -477,7 +512,7 @@ function getCurrentLoraState() {
 }
 
 function ensurePluginCss() {
-    for (const file of ["lora-switcher.css", "gen-control.css"]) {
+    for (const file of ["lora-switcher.css", "gen-control.css", "moss-director.css"]) {
         const id = "comfy-css-" + file.replace(/\W+/g, "-");
         if (document.getElementById(id)) continue;
         const link = document.createElement("link");
@@ -677,9 +712,9 @@ async function handlePromptInjection(eventData) {
     const chat = eventData && Array.isArray(eventData.chat) ? eventData.chat : null;
     if (!chat) return;
     for (const item of chat) {
-        if (item && typeof item.content === "string" && /comfy-gen-btn|comfy-reroll-btn|st-comfy-inline-img/.test(item.content)) {
-            item.content = stripComfyUiMarkup(item.content);
-        }
+        if (!item || typeof item.content !== "string") continue;
+        // 兜底清除误入主历史/旧存档的旧 Comfy 控件与新导演面板；extra 不在发送内容里。
+        item.content = stripMossDirectorUi(stripComfyUiMarkup(item.content));
     }
 }
 
@@ -837,9 +872,157 @@ async function handleRerollClick(e) {
     toastr.success("已重新抽卡");
 }
 
+function initMossDirectorService() {
+    if (mossDirectorService) return;
+    mossDirectorService = new MossDirectorService({
+        getContext,
+        getSettings: () => extension_settings[extensionName] || {},
+        getWorkflow: () => (loadedWorkflowData && loadedWorkflowData.data) || null,
+        getBaseUrl: getComfyUrl,
+        submit: async (prompt, options = {}) => {
+            const url = await runComfyGeneration(prompt, "moss-director", { forceRandomSeed: options.forceRandomSeed === true });
+            if (!url) throw new Error(lastComfyError || "出图失败");
+            return url;
+        },
+        persist: () => {
+            const current = getContext();
+            if (current && typeof current.saveChat === "function") {
+                try {
+                    const pending = current.saveChat();
+                    if (pending && typeof pending.catch === "function") pending.catch(err => console.error("[MossDirector] saveChat", err));
+                } catch (err) { console.error("[MossDirector] saveChat", err); }
+            }
+        },
+        onChange: ({ msgId }) => {
+            if (Number.isInteger(msgId) && msgId >= 0) scheduleMossDirectorRender(msgId, 40);
+        },
+    });
+}
+
+function resolveMossDirectorMessageId(arg) {
+    const context = getContext();
+    if (!context || !Array.isArray(context.chat)) return -1;
+    let candidate = arg;
+    if (arg && typeof arg === "object") candidate = arg.messageId ?? arg.message_id ?? arg.mesid ?? arg.id;
+    let id = Number(candidate);
+    if (Number.isInteger(id) && id >= 0 && context.chat[id]) return id;
+    const $last = $("#chat .mes[mesid]").last();
+    id = Number($last.attr("mesid"));
+    if (Number.isInteger(id) && id >= 0 && context.chat[id]) return id;
+    return context.chat.length - 1;
+}
+
+// 面板作为消息的附加 DOM 节点存在；不写 message.mes / swipes，主历史保持干净。
+function renderMossDirectorMessage(msgId) {
+    if (!mossDirectorService) return true;
+    const id = Number(msgId);
+    if (!Number.isInteger(id) || id < 0) return true;
+    const info = mossDirectorService.syncMessage(id, { silent: true });
+    const context = getContext();
+    if (!context || !Array.isArray(context.chat) || context.chat[id] !== info.message) return false;
+    const $mes = $(`.mes[mesid="${id}"]`);
+    if (!$mes.length) return false;
+    $mes.children("moss-director-panel").remove();
+    if (!info.ok || !info.slice.scenes.length) return true;
+    const mode = extension_settings[extensionName].mossDirectorMode === "auto" ? "auto" : "manual";
+    const $panel = $(renderMossDirectorPanel(info.slice, { mode }));
+    $panel.attr("data-moss-message", String(id));
+    $mes.append($panel);
+    return true;
+}
+
+function scheduleMossDirectorRender(msgId, delay = 0, attempt = 0) {
+    const id = Number(msgId);
+    if (!Number.isInteger(id) || id < 0 || directorRenderTimers.has(id)) return;
+    const timer = setTimeout(() => {
+        directorRenderTimers.delete(id);
+        let found = true;
+        try { found = renderMossDirectorMessage(id); }
+        catch (err) { console.error("[MossDirector] render", err); }
+        if (!found && attempt < 8) scheduleMossDirectorRender(id, 100, attempt + 1);
+    }, Math.max(0, delay));
+    directorRenderTimers.set(id, timer);
+}
+
+function scheduleMossDirectorRenderAll(delay = 0) {
+    const context = getContext();
+    if (!context || !Array.isArray(context.chat)) return;
+    context.chat.forEach((message, id) => {
+        if (!message || message.is_user) return;
+        if (message.extra && message.extra.mossDirector) scheduleMossDirectorRender(id, delay);
+        else if (/<moss_scene\b/i.test(getMessageText(message))) scheduleMossDirectorRender(id, delay);
+    });
+}
+
+async function handleMossDirectorAction(event) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!mossDirectorService) return;
+    const $btn = $(event.currentTarget);
+    if ($btn.prop("disabled") || $btn.hasClass("is-loading")) return;
+    const $panel = $btn.closest("[data-moss-panel]");
+    const msgId = Number($panel.attr("data-moss-message"));
+    const sceneId = String($btn.attr("data-moss-scene") || "");
+    const action = String($btn.attr("data-moss-action") || "");
+    if (!Number.isInteger(msgId) || !sceneId) return;
+    $btn.addClass("is-loading").prop("disabled", true);
+    let result;
+    try {
+        if (action === "prepare") result = await mossDirectorService.prepareScene(msgId, sceneId);
+        else if (action === "submit") result = await mossDirectorService.submitScene(msgId, sceneId);
+        else if (action === "reroll") result = await mossDirectorService.rerollScene(msgId, sceneId);
+        else return;
+    } catch (err) {
+        result = { ok: false, error: err && err.message ? err.message : String(err) };
+    } finally {
+        $btn.removeClass("is-loading");
+    }
+    if (!result || result.stale) return;
+    if (!result.ok) { toastr.error(`MOSS 导演：${result.error || "请求失败"}`); return; }
+    if (action === "prepare" && !result.cached) toastr.success("场景预览已就绪，可编辑后再生成图片");
+    else if (action === "submit") toastr.success("场景图片已生成");
+    else if (action === "reroll") toastr.success("已重抽图片（复用原稿，未重复润色）");
+}
+
+function handleMossDirectorDraftInput(event) {
+    if (!mossDirectorService) return;
+    const $input = $(event.currentTarget);
+    const $panel = $input.closest("[data-moss-panel]");
+    const msgId = Number($panel.attr("data-moss-message"));
+    const sceneId = String($input.attr("data-moss-draft") || "");
+    if (!Number.isInteger(msgId) || !sceneId) return;
+    const result = mossDirectorService.editScene(msgId, sceneId, $input.val(), { silent: true });
+    if (!result.ok && !result.unchanged) scheduleMossDirectorRender(msgId, 30);
+}
+
+function bindMossDirectorEvents() {
+    const on = (name, handler) => { if (event_types[name]) eventSource.on(event_types[name], handler); };
+    const argOf = (arg) => (arg && typeof arg === "object" ? (arg.messageId ?? arg.message_id ?? arg.mesid ?? arg.id) : arg);
+    for (const name of ["CHARACTER_MESSAGE_RENDERED", "MESSAGE_SWIPED", "MESSAGE_EDITED", "MESSAGE_UPDATED"]) {
+        on(name, arg => scheduleMossDirectorRender(resolveMossDirectorMessageId(argOf(arg)), 60));
+    }
+    on("CHAT_CHANGED", () => scheduleMossDirectorRenderAll(80));
+    on("MESSAGE_DELETED", () => scheduleMossDirectorRenderAll(80));
+    $(document).on("click", "[data-moss-action]", handleMossDirectorAction);
+    $(document).on("input", "[data-moss-draft]", handleMossDirectorDraftInput);
+}
+
+function handleMossDirectorIncoming(msgId) {
+    if (!mossDirectorService) return;
+    mossDirectorService.syncMessage(msgId);
+    scheduleMossDirectorRender(msgId, 120);
+    if (extension_settings[extensionName].mossDirectorMode !== "auto") return;
+    mossDirectorService.autoProcess(msgId).then(result => {
+        if (!result || result.skipped) return;
+        for (const item of result.results || []) {
+            if (item && !item.ok && !item.stale) toastr.error(`MOSS 自动预览失败：${item.error || "请手动重试"}`);
+        }
+    }).catch(err => console.error("[MossDirector] auto", err));
+}
+
 async function handleIncomingMessage(msgId) {
     const s = extension_settings[extensionName];
-    if (!s || s.insertType === 'disabled') return;
+    if (!s) return;
 
     const context = getContext();
     const lastMsgId = (typeof msgId === 'number' && msgId >= 0 && msgId < context.chat.length)
@@ -848,6 +1031,8 @@ async function handleIncomingMessage(msgId) {
     const message = context.chat[lastMsgId];
 
     if (!message || message.is_user) return;
+    handleMossDirectorIncoming(lastMsgId);
+    if (s.insertType === 'disabled') return;
 
     try {
         // 先用占位符把思维链区块（<think_nya>/<story_driver>/<think>/<thinking>…）隔离出来，
@@ -958,20 +1143,30 @@ async function runComfyGeneration(promptText, mode, options = {}) {
     
     try {
         const workflow = JSON.parse(JSON.stringify(loadedWorkflowData.data));
-        const targetNode = workflow[nodeId];
-        
-        if (!targetNode || !targetNode.inputs) throw new Error(`节点 ID ${nodeId} 不存在 (请检查当前工作流配置)`);
-
-        const allowed = ["page_json", "text", "opt_text", "string", "text_positive", "positive", "prompt", "wildcard_text"];
-        let found = false;
-        for (const k of allowed) {
-            if (k in targetNode.inputs) {
-                targetNode.inputs[k] = promptText; 
-                found = true;
-                break;
-            }
+        // 短场景成稿已由 /prepare 处理，固定 bypass；普通生成才采用酒馆选择的节点 mode。
+        // 两种路径都保留 quality/trigger 等连线，且只写入本次提交副本。
+        let directorHandled = false;
+        if (mode === "moss-director") {
+            directorHandled = !!applyMossDirectorBypass(workflow, promptText);
+        } else {
+            const nodeMode = normalizeMossDirectorNodeMode(extension_settings[extensionName].mossDirectorNodeMode);
+            directorHandled = !!applyMossDirectorNodeMode(workflow, promptText, nodeMode);
         }
-        if (!found) throw new Error("输入节点无文本字段");
+        if (!directorHandled) {
+            const targetNode = workflow[nodeId];
+            if (!targetNode || !targetNode.inputs) throw new Error(`节点 ID ${nodeId} 不存在 (请检查当前工作流配置)`);
+
+            const allowed = ["page_json", "text", "opt_text", "string", "text_positive", "positive", "prompt", "wildcard_text"];
+            let found = false;
+            for (const k of allowed) {
+                if (k in targetNode.inputs) {
+                    targetNode.inputs[k] = promptText;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) throw new Error("输入节点无文本字段");
+        }
 
         // 每次生成/重抽随机种子（抽卡）；用户可在设置里关闭，重抽按钮强制随机
         const shouldRandomize = options.forceRandomSeed === true || extension_settings[extensionName].randomizeSeed !== false;
